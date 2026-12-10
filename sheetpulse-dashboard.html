@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SheetPulse: Sales Analytics Dashboard</title>
+<meta name="claude:search" content="A data analyst dashboard that turns an Excel or CSV spreadsheet into totals, charts and insights. People upload a file, filter it or edit cells, and everything updates automatically. Includes sample sales data.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f6f5;--card:#fff;--ink:#14302b;--mute:#5b706c;--line:#d5e0dd;--acc:#0f766e;--acc2:#b45309;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0e1b19;--card:#152624;--ink:#e3efec;--mute:#93aba6;--line:#29423e;--acc:#2dd4bf;--acc2:#fbbf24;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0e1b19;--card:#152624;--ink:#e3efec;--mute:#93aba6;--line:#29423e;--acc:#2dd4bf;--acc2:#fbbf24;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 'IBM Plex Sans',system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:24px 16px}h1{margin:0;font-size:28px}h2{font-size:16px;margin:0 0 10px}p{margin:4px 0;color:var(--mute)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0;align-items:end}
+button,.btn,select{font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);cursor:pointer}
+.btn{background:var(--acc);border-color:var(--acc);color:var(--card);font-weight:500}label.f{font-size:13px;color:var(--mute);display:grid}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));border-block:2px solid var(--ink);margin-bottom:16px}
+.kpis div{padding:12px 8px}.kpis b{display:block;font-size:28px;font-variant-numeric:tabular-nums}.kpis span{color:var(--mute);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;min-width:0}.ch{position:relative;height:260px}
+.wide{margin-top:16px}.scroll{overflow:auto;max-height:380px}table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid var(--line);padding:2px 4px;text-align:left;white-space:nowrap}
+td input{font:inherit;width:100%;min-width:100px;border:0;background:none;color:inherit;padding:4px}
+#msg{color:var(--acc2);font-weight:500}
+</style></head><body><main>
+<h1>SheetPulse</h1><p>Add a spreadsheet and the analysis updates itself.</p>
+<div class="bar">
+<label class="btn">Upload spreadsheet<input id="file" type="file" accept=".xlsx,.xls,.csv" hidden></label>
+<button id="link">Link file for auto-refresh</button>
+<button id="tpl">Download sample CSV</button>
+</div>
+<p id="msg" role="status">Showing sample data.</p>
+<div class="bar">
+<label class="f">Value to measure<select id="val"></select></label>
+<label class="f">Group by<select id="cat"></select></label>
+<label class="f">Date column<select id="date"></select></label>
+<label class="f">Filter group<select id="flt"></select></label>
+</div>
+<div class="kpis" id="kpis"></div>
+<div class="grid"><section><h2>Monthly trend</h2><div class="ch"><canvas id="trend"></canvas></div></section>
+<section><h2>Top 10 groups</h2><div class="ch"><canvas id="groups"></canvas></div></section></div>
+<section class="wide"><h2>Key insights</h2><div id="ins"></div></section>
+<section class="wide"><h2>Data (edit any cell)</h2><div class="scroll"><table id="tbl"></table></div><p id="note"></p><button id="add">Add row</button> <button id="exp">Download data</button></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let rows=[],cols=[],charts={},timer;
+const esc=v=>String(v??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const num=v=>{if(typeof v==='number')return v;const s=String(v??'').replace(/[₹$,\s]/g,'');return s===''?NaN:Number(s)};
+const day=v=>{if(v instanceof Date){const d=new Date(+v+36e5);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}return v};
+const fmt=n=>n.toLocaleString('en-IN',{maximumFractionDigits:2});
+
+function sample(){const R=['North','South','East','West'],P=['Laptop','Mobile','Tablet','Monitor'];
+return Array.from({length:48},(_,i)=>({Date:`2026-${String(1+Math.floor(i/4)).padStart(2,'0')}-${String(3+i*7%25).padStart(2,'0')}`,Region:R[(i*3+Math.floor(i/5))%4],Product:P[i%4],Units:5+i*11%23,Revenue:(5+i*11%23)*[52000,18000,24000,12000][i%4]}))}
+
+function load(data,keep){
+ if(!data.length){$('msg').textContent='That sheet has no data rows. Put column names in the first row.';return false}
+ rows=data.map(r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[k,day(v)])));
+ const old=[$('val').value,$('cat').value,$('date').value];
+ cols=Object.keys(rows[0]);
+ const share=(c,f)=>rows.filter(r=>f(r[c])).length/rows.length;
+ const nums=cols.filter(c=>share(c,v=>!isNaN(num(v)))>.7);
+ const dates=cols.filter(c=>!nums.includes(c)&&share(c,v=>/\d{4}|\d[\/-]\d/.test(v)&&!isNaN(Date.parse(v)))>.7);
+ const texts=cols.filter(c=>!nums.includes(c)&&!dates.includes(c));
+ const fill=(id,list,def,prev)=>{const el=$(id);el.innerHTML=list.map(c=>`<option>${esc(c)}</option>`).join('');el.value=keep&&list.includes(prev)?prev:def??''};
+ fill('val',nums,nums.find(c=>/revenue|sales|amount|total/i.test(c))||nums[0],old[0]);
+ fill('cat',texts.length?texts:cols,texts[0]||cols[0],old[1]);
+ fill('date',dates,dates[0],old[2]);
+ filters(keep);table();draw();return true}
+
+function filters(keep){const el=$('flt'),p=el.value,list=[...new Set(rows.map(r=>String(r[$('cat').value]??'')))].sort();
+ el.innerHTML='<option value="*">All</option>'+list.map(v=>`<option value="${esc(v)}">${esc(v||'(blank)')}</option>`).join('');
+ el.value=keep&&list.includes(p)?p:'*'}
+
+function chart(id,type,m){const css=getComputedStyle(document.documentElement),c=n=>css.getPropertyValue(n).trim();
+ if(!window.Chart)return;charts[id]?.destroy();
+ const axis={ticks:{color:c('--mute')},grid:{color:c('--line')}};
+ charts[id]=new Chart($(id),{type,data:{labels:m.map(x=>x[0]),datasets:[{data:m.map(x=>x[1]),backgroundColor:c('--acc'),borderColor:c('--acc')}]},options:{maintainAspectRatio:false,animation:false,plugins:{legend:{display:false}},scales:{x:axis,y:{...axis,beginAtZero:true}}}})}
+
+function draw(){
+ const V=$('val').value,C=$('cat').value,D=$('date').value,F=$('flt').value;
+ const d=rows.filter(r=>F==='*'||String(r[C]??'')===F),vals=d.map(r=>num(r[V])).filter(n=>!isNaN(n));
+ const total=vals.reduce((a,b)=>a+b,0),sum=key=>{const m={};d.forEach(r=>{const k=key(r),n=num(r[V]);if(k!=null&&!isNaN(n))m[k]=(m[k]||0)+n});return Object.entries(m)};
+ const g=sum(r=>String(r[C]??'')||'(blank)').sort((a,b)=>b[1]-a[1]);
+ const t=sum(r=>{const x=new Date(r[D]);return D&&!isNaN(x)?x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0'):null}).sort();
+ $('kpis').innerHTML=[['Total '+V,fmt(total)],['Average per row',fmt(vals.length?total/vals.length:0)],['Highest value',fmt(vals.length?Math.max(...vals):0)],['Rows analysed',fmt(d.length)]].map(([a,b])=>`<div><span>${esc(a)}</span><b>${b}</b></div>`).join('');
+ chart('trend','line',t);chart('groups','bar',g.slice(0,10));
+ const out=[];
+ if(g.length){out.push(`${g[0][0]} leads with ${fmt(g[0][1])}${total>0?` (${(g[0][1]/total*100).toFixed(1)}% of the total)`:''}.`);
+  if(g.length>1)out.push(`${g.at(-1)[0]} is the lowest at ${fmt(g.at(-1)[1])}.`)}
+ if(t.length>1){const[a,b]=t.slice(-2);if(a[1])out.push(`${b[0]} is ${b[1]>=a[1]?'up':'down'} ${Math.abs((b[1]-a[1])/a[1]*100).toFixed(1)}% compared with ${a[0]}.`)}
+ const miss=d.reduce((n,r)=>n+cols.filter(c=>r[c]===''||r[c]==null).length,0);
+ out.push(`Data quality: ${miss} empty cell(s).`);
+ $('ins').innerHTML=out.map(s=>`<p>${esc(s)}</p>`).join('')}
+
+function table(){const show=rows.slice(0,100);
+ $('tbl').innerHTML='<tr>'+cols.map(c=>`<th>${esc(c)}</th>`).join('')+'</tr>'+show.map((r,i)=>'<tr>'+cols.map((c,j)=>`<td><input data-r="${i}" data-c="${j}" aria-label="${esc(c)} row ${i+1}" value="${esc(r[c])}"></td>`).join('')+'</tr>').join('');
+ $('note').textContent=rows.length>100?`Showing 100 of ${rows.length} rows. Charts use all rows.`:''}
+
+async function read(f,keep){try{const wb=XLSX.read(await f.arrayBuffer(),{cellDates:true});
+ if(load(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''}),keep))$('msg').textContent=`${f.name} updated at ${new Date().toLocaleTimeString()}.`}
+ catch(e){$('msg').textContent='Could not read that file. Save it as .xlsx or .csv and try again.'}}
+
+$('file').onchange=e=>{clearInterval(timer);const f=e.target.files[0];if(f)read(f);e.target.value=''};
+$('link').onclick=async()=>{try{const[h]=await showOpenFilePicker();let last=0,busy=false;clearInterval(timer);
+ const check=async()=>{if(busy)return;busy=true;try{const f=await h.getFile();if(f.lastModified!==last){await read(f,last>0);last=f.lastModified}}catch(e){$('msg').textContent='Waiting for the linked file…'}busy=false};
+ await check();timer=setInterval(check,2000)}
+ catch(e){if(e.name!=='AbortError')$('msg').textContent='Auto-refresh needs the downloaded HTML file opened in desktop Chrome or Edge. Upload works here.'}};
+['val','date','flt'].forEach(i=>$(i).onchange=draw);$('cat').onchange=()=>{filters();draw()};
+$('tbl').onchange=e=>{const{r,c}=e.target.dataset;rows[r][cols[c]]=e.target.value;filters(true);draw()};
+$('add').onclick=()=>{rows.unshift(Object.fromEntries(cols.map(c=>[c,''])));table();draw()};
+const save=(data,name)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+XLSX.utils.sheet_to_csv(XLSX.utils.json_to_sheet(data))],{type:'text/csv'}));a.download=name;a.click()};
+const dl=async(data,name)=>{if(!window.claude?.use)return save(data,name);const d=await claude.use('downloads');if(!d){$('msg').textContent='Downloads are not available in this view.';return}try{await d.save({filename:name,data:XLSX.utils.sheet_to_csv(XLSX.utils.json_to_sheet(data))})}catch(e){$('msg').textContent='Download was not completed.'}};
+$('tpl').onclick=()=>dl(sample(),'sample-sales.csv');$('exp').onclick=()=>dl(rows,'dashboard-data.csv');
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw);
+new MutationObserver(draw).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+load(sample());
+</script></body></html>
